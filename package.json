@@ -1,9 +1,20 @@
 {
-  "name": "mox-lang",
-  "version": "0.1.0",
+  "name": "mox",
+  "private": true,
+  "workspaces": [
+    "generate-ast",
+    "mox",
+    "mox-cli"
+  ],
   "scripts": {
-    "start": "pnpm --filter mox start",
-    "build": "pnpm run -r build",
-    "generate": "pnpm --filter generate-ast generate ../mox/src/ast"
+    "cli": "bun run --cwd mox-cli start",
+    "web": "bun run --cwd web dev",
+    "build:web": "bun run --cwd web build",
+    "test": "bun run --cwd lib test",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5"
   }
 }

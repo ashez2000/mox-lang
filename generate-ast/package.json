@@ -2,6 +2,6 @@
   "name": "generate-ast",
   "version": "1.0.0",
   "scripts": {
-    "generate": "tsx ./src/main.ts"
+    "generate": "bun src/main.ts"
   }
 }

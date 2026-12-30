@@ -1,11 +1,13 @@
 {
-  "name": "mox",
-  "version": "1.0.0",
-  "main": "./dist/lib.mjs",
+  "name": "@mox/core",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/lib.ts",
   "scripts": {
-    "start": "tsx ./src/main.ts",
-    "test": "tsx --test ./src/tests/*",
-    "build": "tsup ./src/lib.ts --dts --format esm"
+    "test": "bun test"
   },
-  "devDependencies": {}
+  "types": "src/lib.ts",
+  "exports": {
+    ".": "./src/lib.ts"
+  }
 }
