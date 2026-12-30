@@ -1,191 +1,236 @@
-import { TokenType, Token } from './token.js'
+import { TokenType, Token, lookupIdent } from './token'
+
+const EOF_CHAR = '\0'
 
 export class Lexer {
-  private input: string
-  private position: number
-  private readPosition: number
-  private ch: string
-  private line: number
+  private position = 0
+  private readPosition = 0
+  private ch = EOF_CHAR
+  private line = 1
+  private col = 0
 
-  constructor(input: string) {
-    this.input = input
-    this.position = 0
-    this.readPosition = 0
-    this.ch = '\0'
-    this.line = 1
+  constructor(private readonly input: string) {
+    this.readChar()
   }
 
-  static new(input: string): Lexer {
-    const lexer = new Lexer(input)
-    lexer.readChar()
-    return lexer
-  }
+  public nextToken(): Token {
+    this.skipWhitespaceAndComments()
 
-  nextToken(): Token {
-    let tok = Token.new(TokenType.EOF, '\0', this.line)
+    const tokLine = this.line
+    const tokCol = this.col
 
-    this.skipWhitespace()
+    let tok: Token
 
     switch (this.ch) {
       case '=':
-        if (this.peekChar() == '=') {
+        if (this.peekChar() === '=') {
+          const first = this.ch
           this.readChar()
-          tok = Token.new(TokenType.EQ, '==', this.line)
+          tok = new Token(TokenType.Eq, `${first}${this.ch}`, tokLine, tokCol)
         } else {
-          tok = Token.new(TokenType.ASSIGN, this.ch, this.line)
+          tok = new Token(TokenType.Assign, this.ch, tokLine, tokCol)
         }
         break
-      case '!':
-        if (this.peekChar() == '=') {
-          this.readChar()
-          tok = Token.new(TokenType.NE, '!=', this.line)
-        } else {
-          tok = Token.new(TokenType.BANG, this.ch, this.line)
-        }
-        break
-      case ';':
-        tok = Token.new(TokenType.SEMICOLON, this.ch, this.line)
-        break
-      case ':':
-        tok = Token.new(TokenType.COLON, this.ch, this.line)
-        break
-      case '(':
-        tok = Token.new(TokenType.LPAREN, this.ch, this.line)
-        break
-      case ')':
-        tok = Token.new(TokenType.RPAREN, this.ch, this.line)
-        break
-      case '{':
-        tok = Token.new(TokenType.LBRACE, this.ch, this.line)
-        break
-      case '}':
-        tok = Token.new(TokenType.RBRACE, this.ch, this.line)
-        break
-      case '[':
-        tok = Token.new(TokenType.LBRACKET, this.ch, this.line)
-        break
-      case ']':
-        tok = Token.new(TokenType.RBRACKET, this.ch, this.line)
-        break
-      case ',':
-        tok = Token.new(TokenType.COMMA, this.ch, this.line)
-        break
+
       case '+':
-        tok = Token.new(TokenType.PLUS, this.ch, this.line)
+        tok = new Token(TokenType.Plus, this.ch, tokLine, tokCol)
         break
       case '-':
-        tok = Token.new(TokenType.MINUS, this.ch, this.line)
+        tok = new Token(TokenType.Minus, this.ch, tokLine, tokCol)
+        break
+
+      case '!':
+        if (this.peekChar() === '=') {
+          const first = this.ch
+          this.readChar()
+          tok = new Token(TokenType.NotEq, `${first}${this.ch}`, tokLine, tokCol)
+        } else {
+          tok = new Token(TokenType.Bang, this.ch, tokLine, tokCol)
+        }
+        break
+
+      case '/':
+        tok = new Token(TokenType.Slash, this.ch, tokLine, tokCol)
         break
       case '*':
-        tok = Token.new(TokenType.ASTERISK, this.ch, this.line)
+        tok = new Token(TokenType.Asterisk, this.ch, tokLine, tokCol)
         break
       case '<':
-        tok = Token.new(TokenType.LT, this.ch, this.line)
+        tok = new Token(TokenType.Lt, this.ch, tokLine, tokCol)
         break
       case '>':
-        tok = Token.new(TokenType.GT, this.ch, this.line)
+        tok = new Token(TokenType.Gt, this.ch, tokLine, tokCol)
         break
-      case '/':
-        tok = Token.new(TokenType.SLASH, this.ch, this.line)
+      case ';':
+        tok = new Token(TokenType.Semicolon, this.ch, tokLine, tokCol)
         break
-
-      case '"': // TODO: looks funny (line)
-        tok = Token.new(TokenType.STRING, this.readString(), this.line)
+      case ':':
+        tok = new Token(TokenType.Colon, this.ch, tokLine, tokCol)
         break
-
-      case '\0':
-        tok = Token.new(TokenType.EOF, this.ch, this.line)
+      case ',':
+        tok = new Token(TokenType.Comma, this.ch, tokLine, tokCol)
+        break
+      case '{':
+        tok = new Token(TokenType.LBrace, this.ch, tokLine, tokCol)
+        break
+      case '}':
+        tok = new Token(TokenType.RBrace, this.ch, tokLine, tokCol)
+        break
+      case '(':
+        tok = new Token(TokenType.LParen, this.ch, tokLine, tokCol)
+        break
+      case ')':
+        tok = new Token(TokenType.RParen, this.ch, tokLine, tokCol)
+        break
+      case '"':
+        tok = new Token(TokenType.String, this.readString(tokLine, tokCol), tokLine, tokCol)
+        break
+      case '[':
+        tok = new Token(TokenType.LBracket, this.ch, tokLine, tokCol)
+        break
+      case ']':
+        tok = new Token(TokenType.RBracket, this.ch, tokLine, tokCol)
+        break
+      case EOF_CHAR:
+        tok = new Token(TokenType.Eof, '', tokLine, tokCol)
         break
 
       default:
         if (isLetter(this.ch)) {
-          tok.literal = this.readIdentifier()
-          tok.type = keywords.get(tok.literal) ?? TokenType.IDENT
-          return tok
-        } else if (isDigit(this.ch)) {
-          tok.literal = this.readNumber()
-          tok.type = TokenType.INT
-          return tok
-        } else {
-          tok = Token.new(TokenType.ILLEGAL, this.ch, this.line)
+          const literal = this.readIdentifier()
+          return new Token(lookupIdent(literal), literal, tokLine, tokCol)
         }
+
+        if (isDigit(this.ch)) {
+          return new Token(TokenType.Int, this.readNumber(), tokLine, tokCol)
+        }
+
+        throw new LexerError(
+          `Unexpected character '${this.ch}'`,
+          tokLine,
+          tokCol,
+          this.ch,
+          this.input,
+        )
     }
 
     this.readChar()
     return tok
   }
 
-  private readChar() {
+  private skipWhitespaceAndComments(): void {
+    while (true) {
+      while (this.ch === ' ' || this.ch === '\t' || this.ch === '\n' || this.ch === '\r') {
+        this.readChar()
+      }
+
+      if (this.ch === '/' && this.peekChar() === '/') {
+        this.skipLineComment()
+        continue
+      }
+
+      break
+    }
+  }
+
+  private skipLineComment(): void {
+    while (this.ch !== '\n' && this.ch !== EOF_CHAR) {
+      this.readChar()
+    }
+  }
+
+  private readChar(): void {
+    if (this.ch === '\n') {
+      this.line += 1
+      this.col = 0
+    }
+
     if (this.readPosition >= this.input.length) {
-      this.ch = '\0'
+      this.ch = EOF_CHAR
     } else {
       this.ch = this.input[this.readPosition]
     }
 
     this.position = this.readPosition
     this.readPosition += 1
+    this.col += 1
   }
 
   private peekChar(): string {
     if (this.readPosition >= this.input.length) {
-      return '\0'
+      return EOF_CHAR
     }
     return this.input[this.readPosition]
   }
 
   private readIdentifier(): string {
-    const position = this.position
+    const start = this.position
     while (isLetter(this.ch)) {
       this.readChar()
     }
-    return this.input.slice(position, this.position)
+    return this.input.slice(start, this.position)
   }
 
   private readNumber(): string {
-    const position = this.position
+    const start = this.position
     while (isDigit(this.ch)) {
       this.readChar()
     }
-    return this.input.slice(position, this.position)
+    return this.input.slice(start, this.position)
   }
 
-  private readString() {
-    this.readChar()
-    const position = this.position
-
-    while (this.ch != '"' && this.ch != '\0') {
+  private readString(startLine: number, startCol: number): string {
+    const start = this.position + 1
+    while (true) {
       this.readChar()
-    }
-
-    return this.input.slice(position, this.position)
-  }
-
-  private skipWhitespace() {
-    while (this.ch == ' ' || this.ch == '\n' || this.ch == '\t' || this.ch == '\r') {
-      if (this.ch == '\n') {
-        this.line += 1
+      if (this.ch === '"') {
+        break
       }
-
-      this.readChar()
+      if (this.ch === EOF_CHAR) {
+        throw new LexerError('Unterminated string literal', startLine, startCol, '"', this.input)
+      }
     }
+    return this.input.slice(start, this.position)
   }
 }
 
-const keywords = new Map<string, TokenType>([
-  ['fn', TokenType.FUNCTION],
-  ['let', TokenType.LET],
-  ['true', TokenType.TRUE],
-  ['false', TokenType.FALSE],
-  ['if', TokenType.IF],
-  ['else', TokenType.ELSE],
-  ['return', TokenType.RETURN],
-  ['print', TokenType.PRINT],
-])
-
 function isLetter(ch: string): boolean {
-  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_'
+  return ('a' <= ch && ch <= 'z') || ('A' <= ch && ch <= 'Z') || ch === '_'
 }
 
 function isDigit(ch: string): boolean {
-  return ch >= '0' && ch <= '9'
+  return '0' <= ch && ch <= '9'
+}
+
+export class LexerError extends Error {
+  public readonly name = 'LexerError'
+
+  constructor(
+    message: string,
+    public readonly line: number,
+    public readonly col: number,
+    public readonly literal: string,
+    public readonly source?: string,
+  ) {
+    super(`${message} (line ${line}, col ${col})`)
+    Object.setPrototypeOf(this, new.target.prototype)
+  }
+
+  public format(): string {
+    const lines = this.source?.split(/\r?\n/) ?? []
+    const sourceLine = lines[this.line - 1]
+
+    const header = `error: ${this.message}\n`
+    if (sourceLine === undefined) {
+      return header
+    }
+
+    const gutterWidth = String(this.line).length
+    const pad = ' '.repeat(gutterWidth)
+    const lineNum = String(this.line).padStart(gutterWidth, ' ')
+    const spanLen = Math.max(1, this.literal.length)
+    const pointer = ' '.repeat(Math.max(0, this.col - 1)) + '^'.repeat(spanLen)
+
+    return [header, `${pad} |`, `${lineNum} | ${sourceLine}`, `${pad} | ${pointer}`].join('\n')
+  }
 }
