@@ -1,11 +1,10 @@
-import repl from './repl.js'
-import run from './run.js'
+import { startRepl } from './repl'
+import { runFile } from './run'
 
 const inputPath = process.argv[2]
 
 if (inputPath) {
-  run(inputPath)
+  runFile(inputPath)
 } else {
-  console.log('Welcome to mox-lang v0.1.0')
-  repl()
+  startRepl()
 }
