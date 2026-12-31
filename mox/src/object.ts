@@ -1,119 +1,137 @@
-import { Ident } from './ast/expr'
-import { Block } from './ast/stmt'
-import { Environment } from './environment'
+import type { BlockStatement, Identifier } from './ast'
 
-export enum ObjectType {
-  INT = 'INT',
-  BOOL = 'BOOL',
-  STRING = 'STRING',
-  ARRAY = 'ARRAY',
-  HASHMAP = 'HASHMAP',
-  NULL = 'NULL',
-  RETURN = 'RETURN',
-  FUNC = 'FUNC',
-  BUILTIN = 'BUILTIN',
-  ERROR = 'ERROR',
+export type MoxObject =
+  | NullObject
+  | IntegerObject
+  | BooleanObject
+  | StringObject
+  | ReturnValueObject
+  | FunctionObject
+  | BuiltinObject
+  | ArrayObject
+  | HashObject
+
+export interface NullObject {
+  readonly kind: 'Null'
 }
 
-export abstract class MoxObject {
-  abstract type: ObjectType
-  abstract toString(): string
+export interface IntegerObject {
+  readonly kind: 'Integer'
+  readonly value: bigint
 }
 
-export class Null implements MoxObject {
-  type: ObjectType = ObjectType.NULL
+export interface BooleanObject {
+  readonly kind: 'Boolean'
+  readonly value: boolean
+}
 
-  toString(): string {
-    return 'null'
+export interface StringObject {
+  readonly kind: 'String'
+  readonly value: string
+}
+
+export interface ReturnValueObject {
+  readonly kind: 'ReturnValue'
+  readonly value: MoxObject
+}
+
+export interface FunctionObject {
+  readonly kind: 'Function'
+  readonly parameters: readonly Identifier[]
+  readonly body: BlockStatement
+  readonly env: Environment
+}
+
+export type BuiltinFunction = (args: readonly MoxObject[]) => MoxObject
+
+export interface BuiltinObject {
+  readonly kind: 'Builtin'
+  readonly fn: BuiltinFunction
+}
+
+export interface ArrayObject {
+  readonly kind: 'Array'
+  readonly elements: readonly MoxObject[]
+}
+
+export interface HashEntry {
+  readonly key: HashableObject
+  readonly value: MoxObject
+}
+
+export interface HashObject {
+  readonly kind: 'Hash'
+  readonly entries: ReadonlyMap<string, HashEntry>
+}
+
+export type HashableObject = IntegerObject | BooleanObject | StringObject
+
+export function isHashable(obj: MoxObject): obj is HashableObject {
+  return obj.kind === 'Integer' || obj.kind === 'Boolean' || obj.kind === 'String'
+}
+
+export function hashKey(obj: HashableObject): string {
+  switch (obj.kind) {
+    case 'Integer':
+      return `Integer:${obj.value.toString()}`
+    case 'Boolean':
+      return `Boolean:${obj.value ? 'true' : 'false'}`
+    case 'String':
+      return `String:${JSON.stringify(obj.value)}`
   }
 }
 
-export class Int implements MoxObject {
-  type: ObjectType = ObjectType.INT
-
-  constructor(public value: number) {}
-
-  toString(): string {
-    return `${this.value}`
+export function inspectObject(obj: MoxObject): string {
+  switch (obj.kind) {
+    case 'Null':
+      return 'null'
+    case 'Integer':
+      return obj.value.toString()
+    case 'Boolean':
+      return obj.value ? 'true' : 'false'
+    case 'String':
+      return obj.value
+    case 'ReturnValue':
+      return inspectObject(obj.value)
+    case 'Function': {
+      const params = obj.parameters.map((p) => p.value).join(', ')
+      const bodyStmts = obj.body.statements.map((s) => s.kind).join('; ')
+      return `fn(${params}) { ${bodyStmts} }`
+    }
+    case 'Builtin':
+      return 'builtin function'
+    case 'Array':
+      return `[${obj.elements.map(inspectObject).join(', ')}]`
+    case 'Hash': {
+      const pairs: string[] = []
+      for (const { key, value } of obj.entries.values()) {
+        pairs.push(`${inspectObject(key)}: ${inspectObject(value)}`)
+      }
+      return `{${pairs.join(', ')}}`
+    }
   }
 }
 
-export class Bool implements MoxObject {
-  type: ObjectType = ObjectType.BOOL
-  constructor(public value: boolean) {}
+export class Environment {
+  private readonly store = new Map<string, MoxObject>()
 
-  toString(): string {
-    return `${this.value}`
+  constructor(private readonly outer?: Environment) {}
+
+  public get(name: string): MoxObject | undefined {
+    const val = this.store.get(name)
+    if (val !== undefined) {
+      return val
+    }
+    return this.outer?.get(name)
+  }
+
+  public set(name: string, val: MoxObject): MoxObject {
+    this.store.set(name, val)
+    return val
   }
 }
 
-export class String implements MoxObject {
-  type: ObjectType = ObjectType.STRING
-
-  constructor(public value: string) {}
-
-  toString(): string {
-    return this.value
-  }
-}
-
-export class Array implements MoxObject {
-  type: ObjectType = ObjectType.ARRAY
-
-  constructor(public elements: MoxObject[]) {}
-
-  toString(): string {
-    return `[ ${this.elements.map((o) => o.toString()).toString()} ]`
-  }
-}
-
-export class Return implements MoxObject {
-  type: ObjectType = ObjectType.RETURN
-
-  constructor(public value: MoxObject) {}
-
-  toString(): string {
-    return this.value.toString()
-  }
-}
-
-export class Func implements MoxObject {
-  type: ObjectType = ObjectType.FUNC
-
-  constructor(public params: Ident[], public body: Block, public env: Environment) {}
-
-  toString(): string {
-    return `function`
-  }
-}
-
-export class HashMap implements MoxObject {
-  type: ObjectType = ObjectType.HASHMAP
-  constructor(public values: Map<string, MoxObject>) {}
-
-  toString(): string {
-    return 'hashmap'
-  }
-}
-
-export type BuitlinFn = (...args: MoxObject[]) => MoxObject
-
-export class Builtin implements MoxObject {
-  type: ObjectType = ObjectType.BUILTIN
-
-  constructor(public func: BuitlinFn) {}
-
-  toString(): string {
-    return 'builtin'
-  }
-}
-
-export class Error implements MoxObject {
-  type: ObjectType = ObjectType.ERROR
-
-  constructor(public message: string) {}
-
-  toString(): string {
-    return this.message
-  }
-}
+// Shared singleton for null (avoids repeated allocations)
+export const NULL_OBJ: NullObject = Object.freeze({ kind: 'Null' })
+export const TRUE_OBJ: BooleanObject = Object.freeze({ kind: 'Boolean', value: true })
+export const FALSE_OBJ: BooleanObject = Object.freeze({ kind: 'Boolean', value: false })
