@@ -1,7 +1,0 @@
-{
-  "name": "generate-ast",
-  "version": "1.0.0",
-  "scripts": {
-    "generate": "bun src/main.ts"
-  }
-}
