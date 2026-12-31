@@ -11,5 +11,5 @@
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["mox/src", "mox-cli/src", "generate-ast/src"]
+  "include": ["mox/src", "mox-cli/src", "mox-web/src"]
 }

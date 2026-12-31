@@ -2,15 +2,14 @@
   "name": "mox",
   "private": true,
   "workspaces": [
-    "generate-ast",
     "mox",
-    "mox-cli"
+    "mox-cli",
+    "mox-web"
   ],
   "scripts": {
     "cli": "bun run --cwd mox-cli start",
-    "web": "bun run --cwd web dev",
-    "build:web": "bun run --cwd web build",
-    "test": "bun run --cwd lib test",
+    "web": "bun run --cwd mox-web dev",
+    "build:web": "bun run --cwd mox-web build",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {
