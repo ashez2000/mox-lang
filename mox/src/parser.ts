@@ -1,518 +1,689 @@
-import * as expr from './ast/expr'
-import * as stmt from './ast/stmt'
-
-import { Lexer } from './lexer'
 import { Token, TokenType } from './token'
-import { Precedence, precedences } from './precedence'
+import { Lexer, LexerError } from './lexer'
+import type {
+  ArrayLiteral,
+  BlockStatement,
+  BooleanLiteral,
+  CallExpression,
+  Expression,
+  ExpressionStatement,
+  FunctionLiteral,
+  HashLiteral,
+  Identifier,
+  IfExpression,
+  IndexExpression,
+  InfixExpression,
+  IntegerLiteral,
+  LetStatement,
+  PrefixExpression,
+  Program,
+  ReturnStatement,
+  SourceLoc,
+  Statement,
+  StringLiteral,
+} from './ast'
 
-type Stmt = stmt.Stmt
-type Expr = expr.Expr
+const enum Precedence {
+  Lowest = 1,
+  Equals = 2, // ==, !=
+  LessGreater = 3, // <, >
+  Sum = 4, // +, -
+  Product = 5, // *, /
+  Prefix = 6, // -X, !X
+  Call = 7, // fn(x)
+  Index = 8, // arr[i]
+}
 
-type PrefixParseFn = () => Expr | null
-type InfixParseFn = (left: Expr) => Expr | null
+function tokenPrecedence(type: TokenType): Precedence {
+  switch (type) {
+    case TokenType.Eq:
+    case TokenType.NotEq:
+      return Precedence.Equals
+    case TokenType.Lt:
+    case TokenType.Gt:
+      return Precedence.LessGreater
+    case TokenType.Plus:
+    case TokenType.Minus:
+      return Precedence.Sum
+    case TokenType.Slash:
+    case TokenType.Asterisk:
+      return Precedence.Product
+    case TokenType.LParen:
+      return Precedence.Call
+    case TokenType.LBracket:
+      return Precedence.Index
+    default:
+      return Precedence.Lowest
+  }
+}
+
+function locFromToken(tok: Token): SourceLoc {
+  return { line: tok.line, col: tok.col }
+}
+
+export interface ParseResult {
+  readonly program: Program
+  readonly errors: readonly ParseError[]
+}
 
 export class Parser {
-  private lexer: Lexer
-  private curToken: Token
-  private peekToken: Token
-  private prefixParseFns: Map<TokenType, PrefixParseFn>
-  private infixParseFns: Map<TokenType, InfixParseFn>
+  private readonly errors: ParseError[] = []
+  private curToken!: Token
+  private peekToken!: Token
 
-  public errors: string[]
-
-  private constructor(lexer: Lexer) {
-    this.lexer = lexer
-    this.curToken = Token.new(TokenType.EOF, '\0', 0)
-    this.peekToken = Token.new(TokenType.EOF, '\0', 0)
-    this.errors = []
-
-    this.prefixParseFns = new Map([
-      [TokenType.IDENT, this.parseIdent.bind(this)],
-      [TokenType.INT, this.parseInteger.bind(this)],
-      [TokenType.STRING, this.parseString.bind(this)],
-      [TokenType.TRUE, this.parseBool.bind(this)],
-      [TokenType.FALSE, this.parseBool.bind(this)],
-      [TokenType.BANG, this.parsePrefix.bind(this)],
-      [TokenType.MINUS, this.parsePrefix.bind(this)],
-      [TokenType.LPAREN, this.parseGroupedExpr.bind(this)],
-      [TokenType.IF, this.parseIfExpr.bind(this)],
-      [TokenType.FUNCTION, this.parseFnExpr.bind(this)],
-      [TokenType.LBRACKET, this.parseArrayLiteral.bind(this)],
-      [TokenType.LBRACE, this.parseHashMapLiteral.bind(this)],
-    ])
-
-    this.infixParseFns = new Map([
-      [TokenType.PLUS, this.parseInfix.bind(this)],
-      [TokenType.MINUS, this.parseInfix.bind(this)],
-      [TokenType.SLASH, this.parseInfix.bind(this)],
-      [TokenType.ASTERISK, this.parseInfix.bind(this)],
-      [TokenType.EQ, this.parseInfix.bind(this)],
-      [TokenType.NE, this.parseInfix.bind(this)],
-      [TokenType.LT, this.parseInfix.bind(this)],
-      [TokenType.GT, this.parseInfix.bind(this)],
-      [TokenType.LPAREN, this.parseCallExpr.bind(this)],
-      [TokenType.LBRACKET, this.parseIndexExpression.bind(this)],
-    ])
+  constructor(
+    private readonly lexer: Lexer,
+    private readonly source?: string,
+  ) {
+    this.nextToken()
+    this.nextToken()
   }
 
-  static new(lexer: Lexer): Parser {
-    const parser = new Parser(lexer)
-    parser.nextToken()
-    parser.nextToken()
-    return parser
-  }
+  public parseProgram(): ParseResult {
+    this.errors.length = 0
+    const statements: Statement[] = []
 
-  parse(): stmt.Program {
-    const statements: stmt.Stmt[] = []
-
-    while (!this.curTokenIs(TokenType.EOF)) {
-      const stmt = this.parseStatement()
-      if (stmt) {
+    while (!this.curTokenIs(TokenType.Eof)) {
+      try {
+        const stmt = this.parseStatement()
         statements.push(stmt)
+        this.nextToken()
+      } catch (err) {
+        if (err instanceof ParseError || err instanceof LexerError) {
+          this.errors.push(
+            err instanceof ParseError
+              ? err
+              : new ParseError(err.message, this.curToken, this.source),
+          )
+          this.synchronize()
+        } else {
+          throw err
+        }
       }
-      this.nextToken()
     }
 
-    return stmt.Program.new(statements)
-  }
-
-  //
-  // Stmt
-  //
-
-  private parseStatement(): Stmt | null {
-    switch (this.curToken.type) {
-      case TokenType.LET:
-        return this.parseLetStatement()
-      case TokenType.RETURN:
-        return this.parseReturnStatement()
-      case TokenType.PRINT:
-        return this.parsePrintStatement()
-      default:
-        return this.parseExprStmt()
+    return {
+      program: {
+        kind: 'Program',
+        statements,
+      },
+      errors: [...this.errors],
     }
   }
 
-  // "let" <ident> "=" <expr> ";"?
-  private parseLetStatement(): stmt.Let | null {
-    const letToken = this.curToken
-
-    if (!this.expectPeek(TokenType.IDENT, "expected 'identifier' after 'let'")) {
-      return null
-    }
-
-    const ident = this.parseIdent()
-
-    if (!this.expectPeek(TokenType.ASSIGN, "expected '=' after 'identifier'")) {
-      return null
-    }
-
-    this.nextToken()
-
-    const value = this.parseExpression(Precedence.LOWEST)
-    if (!value) {
-      return null
-    }
-
-    if (this.peekTokenIs(TokenType.SEMICOLON)) {
-      this.nextToken()
-    }
-
-    return stmt.Let.new(letToken, ident, value)
+  public getErrors(): readonly ParseError[] {
+    return [...this.errors]
   }
 
-  // "return" <expr> ";"?
-  private parseReturnStatement(): stmt.Return | null {
-    const returnToken = this.curToken
-    this.nextToken()
-
-    const value = this.parseExpression(Precedence.LOWEST)
-    if (!value) {
-      return null
-    }
-
-    if (this.peekTokenIs(TokenType.SEMICOLON)) {
-      this.nextToken()
-    }
-
-    return stmt.Return.new(returnToken, value)
-  }
-
-  // "print" <expr> ";"?
-  private parsePrintStatement(): stmt.Print | null {
-    const printTok = this.curToken
-    this.nextToken()
-    const value = this.parseExpression(Precedence.LOWEST)
-    if (!value) {
-      return null
-    }
-
-    if (this.peekTokenIs(TokenType.SEMICOLON)) {
-      this.nextToken()
-    }
-
-    return stmt.Print.new(printTok, value)
-  }
-
-  // <expr> ";"?
-  private parseExprStmt(): stmt.Expr | null {
-    const tok = this.curToken
-
-    const value = this.parseExpression(Precedence.LOWEST)
-    if (!value) {
-      return null
-    }
-
-    if (this.peekTokenIs(TokenType.SEMICOLON)) {
-      this.nextToken()
-    }
-
-    return stmt.Expr.new(tok, value)
-  }
-
-  // "{" <statements> "}"
-  private parseBlock(): stmt.Block {
-    const stmts: Stmt[] = []
-
-    const tok = this.curToken
-    this.nextToken()
-
-    while (!this.curTokenIs(TokenType.RBRACE) && !this.curTokenIs(TokenType.EOF)) {
-      const stmt = this.parseStatement()
-      if (stmt != null) {
-        stmts.push(stmt)
-      }
-      this.nextToken()
-    }
-
-    // TODO: handle EOF
-
-    return stmt.Block.new(tok, stmts)
-  }
-
-  //
-  // Expr
-  //
-
-  // core logic of Pratt Parser aka (Top Down Operator Precedence Parser)
-  private parseExpression(precedence: Precedence): Expr | null {
-    const prefix = this.prefixParseFns.get(this.curToken.type)
-    if (!prefix) {
-      this.noPrifixParseFnError()
-      return null
-    }
-
-    let leftExpr = prefix()
-
-    while (!this.peekTokenIs(TokenType.SEMICOLON) && precedence < this.peekPrecedence()) {
-      const infix = this.infixParseFns.get(this.peekToken.type)
-      if (!infix) {
-        return leftExpr
-      }
-
-      this.nextToken()
-
-      // TODO: handle null case
-      leftExpr = infix(leftExpr!)
-    }
-
-    return leftExpr
-  }
-
-  private parseIdent(): expr.Ident {
-    return expr.Ident.new(this.curToken, this.curToken.literal)
-  }
-
-  private parseInteger(): expr.Int {
-    return expr.Int.new(this.curToken, parseInt(this.curToken.literal))
-  }
-
-  private parseBool(): expr.Bool {
-    return expr.Bool.new(this.curToken, this.curToken.literal == 'true' ? true : false)
-  }
-
-  private parseString(): expr.String {
-    return expr.String.new(this.curToken, this.curToken.literal)
-  }
-
-  private parsePrefix(): expr.Prefix | null {
-    const opToken = this.curToken
-    this.nextToken()
-
-    const right = this.parseExpression(Precedence.PREFIX)
-    if (!right) {
-      return null
-    }
-
-    return expr.Prefix.new(opToken, opToken.literal, right!)
-  }
-
-  private parseGroupedExpr(): Expr | null {
-    this.nextToken() // "("
-
-    const expr = this.parseExpression(Precedence.LOWEST)
-    if (!this.expectPeek(TokenType.RPAREN, "expected ')' for the grouped expression")) {
-      return null
-    }
-
-    return expr
-  }
-
-  private parseInfix(left: Expr): expr.Infix | null {
-    const opToken = this.curToken
-    const precedence = this.curPrecedence()
-
-    this.nextToken()
-    const right = this.parseExpression(precedence)
-    if (!right) {
-      return null
-    }
-
-    return expr.Infix.new(opToken, opToken.literal, left, right)
-  }
-
-  // "if" "(" <condition> ")" "{" <consequence> "}" ( else  "{" <alternative> "}" )?
-  private parseIfExpr(): expr.If | null {
-    const token = this.curToken
-
-    if (!this.expectPeek(TokenType.LPAREN, "expected '(' after 'if'")) {
-      return null
-    }
-
-    this.nextToken()
-
-    const condition = this.parseExpression(Precedence.LOWEST)
-    if (!condition) {
-      return null
-    }
-
-    if (!this.expectPeek(TokenType.RPAREN, "expected ')' after 'if condition'")) {
-      return null
-    }
-
-    if (!this.expectPeek(TokenType.LBRACE, "expected '{' after 'if condition'")) {
-      return null
-    }
-
-    const consequence = this.parseBlock()
-
-    let alternative: stmt.Block | null = null
-    if (this.peekTokenIs(TokenType.ELSE)) {
-      this.nextToken()
-      if (!this.expectPeek(TokenType.LBRACE, "expected '{' after 'else'")) {
-        return null
-      }
-      alternative = this.parseBlock()
-    }
-
-    return expr.If.new(token, condition, consequence, alternative)
-  }
-
-  // fn ( <params> ) { <block> }
-  private parseFnExpr(): expr.Func | null {
-    const fnToken = this.curToken
-
-    if (!this.expectPeek(TokenType.LPAREN, "expected '(' after 'fn'")) {
-      return null
-    }
-
-    const params = this.parseFnParams()
-    if (!params) {
-      return null
-    }
-
-    if (!this.expectPeek(TokenType.LBRACE, "expected '{' after function parameters")) {
-      return null
-    }
-
-    const body = this.parseBlock()
-
-    return expr.Func.new(fnToken, params, body)
-  }
-
-  // ( <params> )
-  private parseFnParams(): expr.Ident[] | null {
-    const idents: expr.Ident[] = []
-
-    if (this.peekTokenIs(TokenType.RPAREN)) {
-      this.nextToken()
-      return idents
-    }
-
-    this.nextToken()
-    const ident = this.parseIdent()
-    idents.push(ident)
-
-    while (this.peekTokenIs(TokenType.COMMA)) {
-      this.nextToken()
-      this.nextToken()
-      const ident = this.parseIdent()
-      idents.push(ident)
-    }
-
-    if (!this.expectPeek(TokenType.RPAREN, "expected ')' after function parameters")) {
-      return null
-    }
-
-    return idents
-  }
-
-  private parseCallExpr(fnExpr: Expr): Expr | null {
-    const tok = this.curToken
-
-    const args = this.parseExpressionList(TokenType.RPAREN)
-    if (!args) {
-      return null
-    }
-
-    return expr.Call.new(tok, fnExpr, args)
-  }
-
-  private parseArrayLiteral(): expr.Array | null {
-    const token = this.curToken
-
-    const elements = this.parseExpressionList(TokenType.RBRACKET)
-    if (!elements) {
-      return null
-    }
-
-    return expr.Array.new(token, elements)
-  }
-
-  private parseExpressionList(end: TokenType): Expr[] | null {
-    const expressions: Expr[] = []
-
-    if (this.peekTokenIs(end)) {
-      this.nextToken()
-      return expressions
-    }
-
-    this.nextToken()
-
-    const expr = this.parseExpression(Precedence.LOWEST)
-    if (!expr) {
-      return null
-    }
-
-    expressions.push(expr)
-
-    while (this.peekTokenIs(TokenType.COMMA)) {
-      this.nextToken()
-      this.nextToken()
-      const expr = this.parseExpression(Precedence.LOWEST)
-      if (!expr) {
-        return null
-      }
-
-      expressions.push(expr)
-    }
-
-    if (!this.expectPeek(end, `expected '${end}' after list of expressions`)) {
-      return null
-    }
-
-    return expressions
-  }
-
-  private parseIndexExpression(left: Expr): expr.Index | null {
-    const token = this.curToken
-
-    this.nextToken()
-    const index = this.parseExpression(Precedence.LOWEST)
-    if (!index) {
-      return null
-    }
-
-    if (!this.expectPeek(TokenType.RBRACKET, "expected ']' after index expression")) {
-      return null
-    }
-
-    return expr.Index.new(token, left, index)
-  }
-
-  private parseHashMapLiteral(): expr.HashMap | null {
-    const token = this.curToken
-    const keys: Expr[] = []
-    const values: Expr[] = []
-
-    while (!this.peekTokenIs(TokenType.RBRACE)) {
-      this.nextToken()
-
-      const key = this.parseExpression(Precedence.LOWEST)
-      if (!key) {
-        return null
-      }
-
-      if (!this.expectPeek(TokenType.COLON, "expected ':' after hashmap key")) {
-        return null
-      }
-
-      this.nextToken()
-
-      const value = this.parseExpression(Precedence.LOWEST)
-      if (!value) {
-        return null
-      }
-
-      if (
-        !this.peekTokenIs(TokenType.RBRACE) &&
-        !this.expectPeek(TokenType.COMMA, "expected ',' after value in hashmap")
-      ) {
-        return null
-      }
-
-      keys.push(key)
-      values.push(value)
-    }
-
-    if (!this.expectPeek(TokenType.RBRACE, "expected '}' for hashmap literal")) {
-      return null
-    }
-
-    return expr.HashMap.new(token, keys, values)
-  }
-
-  //
-  // Util
-  //
-
-  private nextToken() {
+  private nextToken(): void {
     this.curToken = this.peekToken
     this.peekToken = this.lexer.nextToken()
   }
 
   private curTokenIs(type: TokenType): boolean {
-    return this.curToken.type == type
+    return this.curToken.type === type
   }
 
   private peekTokenIs(type: TokenType): boolean {
-    return this.peekToken.type == type
+    return this.peekToken.type === type
   }
 
-  /** if peek token is a match it calls nextToken() */
-  private expectPeek(type: TokenType, message: string): boolean {
+  private expectPeek(type: TokenType, contextHint?: string): Token {
     if (this.peekTokenIs(type)) {
       this.nextToken()
-      return true
+      return this.curToken
     }
 
-    this.report(this.curToken, message)
-    return false
+    const foundDesc = this.describeToken(this.peekToken)
+    const expectedDesc = this.describeTokenType(type)
+    const hint = contextHint ? ` ${contextHint}` : ''
+
+    throw new ParseError(
+      `Expected ${expectedDesc}${hint}, but found ${foundDesc}`,
+      this.peekToken,
+      this.source,
+    )
   }
 
-  private noPrifixParseFnError() {
-    this.report(this.curToken, `invalid expression for '${this.curToken.literal}'`)
+  private describeTokenType(type: TokenType): string {
+    switch (type) {
+      case TokenType.Ident:
+        return 'an identifier'
+      case TokenType.Int:
+        return 'an integer literal'
+      case TokenType.String:
+        return 'a string literal'
+      case TokenType.Assign:
+        return "'='"
+      case TokenType.Semicolon:
+        return "';'"
+      case TokenType.Colon:
+        return "':'"
+      case TokenType.Comma:
+        return "','"
+      case TokenType.LParen:
+        return "'('"
+      case TokenType.RParen:
+        return "')'"
+      case TokenType.LBrace:
+        return "'{'"
+      case TokenType.RBrace:
+        return "'}'"
+      case TokenType.LBracket:
+        return "'['"
+      case TokenType.RBracket:
+        return "']'"
+      case TokenType.Eof:
+        return 'end of file'
+      default:
+        return type
+    }
   }
 
-  private peekPrecedence(): Precedence {
-    return precedences.get(this.peekToken.type) ?? Precedence.LOWEST
+  private describeToken(tok: Token): string {
+    if (tok.type === TokenType.Eof) {
+      return 'end of file'
+    }
+    if (
+      tok.type === TokenType.Ident ||
+      tok.type === TokenType.Int ||
+      tok.type === TokenType.String
+    ) {
+      return `${tok.type} (${JSON.stringify(tok.literal)})`
+    }
+    return `'${tok.literal}' (${tok.type})`
   }
 
-  private curPrecedence(): Precedence {
-    return precedences.get(this.curToken.type) ?? Precedence.LOWEST
+  private synchronize(): void {
+    while (!this.curTokenIs(TokenType.Eof)) {
+      if (this.curTokenIs(TokenType.Semicolon)) {
+        this.nextToken()
+        return
+      }
+
+      if (this.curTokenIs(TokenType.RBrace)) {
+        return
+      }
+
+      switch (this.peekToken.type) {
+        case TokenType.Let:
+        case TokenType.Return:
+        case TokenType.If:
+        case TokenType.Function:
+        case TokenType.RBrace:
+          this.nextToken()
+          return
+        default:
+          this.nextToken()
+          break
+      }
+    }
   }
 
-  private report(t: Token, message: string) {
-    this.errors.push(`[line ${t.line}] error: ${message}`)
+  private parseStatement(): Statement {
+    switch (this.curToken.type) {
+      case TokenType.Let:
+        return this.parseLetStatement()
+      case TokenType.Return:
+        return this.parseReturnStatement()
+      default:
+        return this.parseExpressionStatement()
+    }
+  }
+
+  private parseLetStatement(): LetStatement {
+    const nameToken = this.expectPeek(TokenType.Ident, "after 'let' keyword")
+    const name: Identifier = {
+      kind: 'Identifier',
+      loc: locFromToken(nameToken),
+      value: nameToken.literal,
+    }
+
+    this.expectPeek(TokenType.Assign, `after variable name '${name.value}' in 'let' binding`)
+
+    this.nextToken()
+    const value = this.parseExpression(Precedence.Lowest)
+
+    if (this.peekTokenIs(TokenType.Semicolon)) {
+      this.nextToken()
+    }
+
+    return {
+      kind: 'LetStatement',
+      name,
+      value,
+    }
+  }
+
+  private parseReturnStatement(): ReturnStatement {
+    this.nextToken()
+    const returnValue = this.parseExpression(Precedence.Lowest)
+
+    if (this.peekTokenIs(TokenType.Semicolon)) {
+      this.nextToken()
+    }
+
+    return {
+      kind: 'ReturnStatement',
+      returnValue,
+    }
+  }
+
+  private parseExpressionStatement(): ExpressionStatement {
+    const expression = this.parseExpression(Precedence.Lowest)
+
+    if (this.peekTokenIs(TokenType.Semicolon)) {
+      this.nextToken()
+    }
+
+    return {
+      kind: 'ExpressionStatement',
+      expression,
+    }
+  }
+
+  private parseBlockStatement(): BlockStatement {
+    const statements: Statement[] = []
+
+    this.nextToken()
+
+    while (!this.curTokenIs(TokenType.RBrace) && !this.curTokenIs(TokenType.Eof)) {
+      try {
+        statements.push(this.parseStatement())
+        this.nextToken()
+      } catch (err) {
+        if (err instanceof ParseError || err instanceof LexerError) {
+          this.errors.push(
+            err instanceof ParseError
+              ? err
+              : new ParseError(err.message, this.curToken, this.source),
+          )
+          // Stop advancing past '}' if closing the block
+          while (
+            !this.curTokenIs(TokenType.Eof) &&
+            !this.curTokenIs(TokenType.RBrace) &&
+            !this.curTokenIs(TokenType.Semicolon)
+          ) {
+            this.nextToken()
+          }
+          if (this.curTokenIs(TokenType.Semicolon)) {
+            this.nextToken()
+          }
+        } else {
+          throw err
+        }
+      }
+    }
+
+    if (!this.curTokenIs(TokenType.RBrace)) {
+      throw new ParseError(
+        "Unterminated block: expected '}' before end of file",
+        this.curToken,
+        this.source,
+      )
+    }
+
+    return {
+      kind: 'BlockStatement',
+      statements,
+    }
+  }
+
+  private parseExpression(precedence: Precedence): Expression {
+    let leftExp = this.parsePrefix()
+
+    while (
+      !this.peekTokenIs(TokenType.Semicolon) &&
+      precedence < tokenPrecedence(this.peekToken.type)
+    ) {
+      if (!this.hasInfix(this.peekToken.type)) {
+        return leftExp
+      }
+
+      this.nextToken()
+      leftExp = this.parseInfix(leftExp)
+    }
+
+    return leftExp
+  }
+
+  private parsePrefix(): Expression {
+    switch (this.curToken.type) {
+      case TokenType.Ident:
+        return this.parseIdentifier()
+      case TokenType.Int:
+        return this.parseIntegerLiteral()
+      case TokenType.String:
+        return this.parseStringLiteral()
+      case TokenType.True:
+      case TokenType.False:
+        return this.parseBooleanLiteral()
+      case TokenType.Bang:
+      case TokenType.Minus:
+        return this.parsePrefixExpression()
+      case TokenType.LParen:
+        return this.parseGroupedExpression()
+      case TokenType.If:
+        return this.parseIfExpression()
+      case TokenType.Function:
+        return this.parseFunctionLiteral()
+      case TokenType.LBracket:
+        return this.parseArrayLiteral()
+      case TokenType.LBrace:
+        return this.parseHashLiteral()
+      default:
+        throw new ParseError(
+          `Unexpected ${this.describeToken(this.curToken)} where an expression was expected`,
+          this.curToken,
+          this.source,
+        )
+    }
+  }
+
+  private hasInfix(type: TokenType): boolean {
+    switch (type) {
+      case TokenType.Plus:
+      case TokenType.Minus:
+      case TokenType.Slash:
+      case TokenType.Asterisk:
+      case TokenType.Eq:
+      case TokenType.NotEq:
+      case TokenType.Lt:
+      case TokenType.Gt:
+      case TokenType.LParen:
+      case TokenType.LBracket:
+        return true
+      default:
+        return false
+    }
+  }
+
+  private parseInfix(left: Expression): Expression {
+    switch (this.curToken.type) {
+      case TokenType.Plus:
+      case TokenType.Minus:
+      case TokenType.Slash:
+      case TokenType.Asterisk:
+      case TokenType.Eq:
+      case TokenType.NotEq:
+      case TokenType.Lt:
+      case TokenType.Gt:
+        return this.parseInfixExpression(left)
+      case TokenType.LParen:
+        return this.parseCallExpression(left)
+      case TokenType.LBracket:
+        return this.parseIndexExpression(left)
+      default:
+        throw new ParseError(
+          `Unexpected infix operator ${this.describeToken(this.curToken)}`,
+          this.curToken,
+          this.source,
+        )
+    }
+  }
+
+  private parseIdentifier(): Identifier {
+    return {
+      kind: 'Identifier',
+      loc: locFromToken(this.curToken),
+      value: this.curToken.literal,
+    }
+  }
+
+  private parseIntegerLiteral(): IntegerLiteral {
+    const raw = this.curToken.literal
+
+    try {
+      const value = BigInt(raw)
+      return {
+        kind: 'IntegerLiteral',
+        value,
+      }
+    } catch {
+      throw new ParseError(
+        `Invalid integer literal ${JSON.stringify(raw)}`,
+        this.curToken,
+        this.source,
+      )
+    }
+  }
+
+  private parseStringLiteral(): StringLiteral {
+    return {
+      kind: 'StringLiteral',
+      value: this.curToken.literal,
+    }
+  }
+
+  private parseBooleanLiteral(): BooleanLiteral {
+    return {
+      kind: 'BooleanLiteral',
+      value: this.curTokenIs(TokenType.True),
+    }
+  }
+
+  private parsePrefixExpression(): PrefixExpression {
+    const loc = locFromToken(this.curToken)
+    const operator = this.curToken.literal
+
+    this.nextToken()
+    const right = this.parseExpression(Precedence.Prefix)
+
+    return {
+      kind: 'PrefixExpression',
+      loc,
+      operator,
+      right,
+    }
+  }
+
+  private parseInfixExpression(left: Expression): InfixExpression {
+    const loc = locFromToken(this.curToken)
+    const operator = this.curToken.literal
+    const precedence = tokenPrecedence(this.curToken.type)
+
+    this.nextToken()
+    const right = this.parseExpression(precedence)
+
+    return {
+      kind: 'InfixExpression',
+      loc,
+      left,
+      operator,
+      right,
+    }
+  }
+
+  private parseGroupedExpression(): Expression {
+    this.nextToken()
+    const exp = this.parseExpression(Precedence.Lowest)
+    this.expectPeek(TokenType.RParen, 'to close grouped expression')
+    return exp
+  }
+
+  private parseIfExpression(): IfExpression {
+    this.expectPeek(TokenType.LParen, "after 'if'")
+    this.nextToken()
+    const condition = this.parseExpression(Precedence.Lowest)
+
+    this.expectPeek(TokenType.RParen, "after 'if' condition")
+    this.expectPeek(TokenType.LBrace, "to open 'if' consequence block")
+    const consequence = this.parseBlockStatement()
+
+    let alternative: BlockStatement | undefined
+    if (this.peekTokenIs(TokenType.Else)) {
+      this.nextToken()
+      this.expectPeek(TokenType.LBrace, "to open 'else' block")
+      alternative = this.parseBlockStatement()
+    }
+
+    return {
+      kind: 'IfExpression',
+      condition,
+      consequence,
+      ...(alternative !== undefined ? { alternative } : {}),
+    }
+  }
+
+  private parseFunctionLiteral(): FunctionLiteral {
+    this.expectPeek(TokenType.LParen, "after 'fn'")
+    const parameters = this.parseFunctionParameters()
+
+    this.expectPeek(TokenType.LBrace, 'to open function body')
+    const body = this.parseBlockStatement()
+
+    return {
+      kind: 'FunctionLiteral',
+      parameters,
+      body,
+    }
+  }
+
+  private parseFunctionParameters(): Identifier[] {
+    const parameters: Identifier[] = []
+
+    if (this.peekTokenIs(TokenType.RParen)) {
+      this.nextToken()
+      return parameters
+    }
+
+    const firstParam = this.expectPeek(TokenType.Ident, 'in function parameter list')
+    parameters.push({
+      kind: 'Identifier',
+      loc: locFromToken(firstParam),
+      value: firstParam.literal,
+    })
+
+    while (this.peekTokenIs(TokenType.Comma)) {
+      this.nextToken()
+      const paramTok = this.expectPeek(TokenType.Ident, "after ',' in function parameter list")
+      parameters.push({
+        kind: 'Identifier',
+        loc: locFromToken(paramTok),
+        value: paramTok.literal,
+      })
+    }
+
+    this.expectPeek(TokenType.RParen, 'to close function parameter list')
+    return parameters
+  }
+
+  private parseCallExpression(fn: Expression): CallExpression {
+    const loc = locFromToken(this.curToken)
+    const args = this.parseExpressionList(TokenType.RParen, 'call arguments')
+
+    return {
+      kind: 'CallExpression',
+      loc,
+      fn,
+      args,
+    }
+  }
+
+  private parseIndexExpression(left: Expression): IndexExpression {
+    const loc = locFromToken(this.curToken)
+
+    this.nextToken()
+    const index = this.parseExpression(Precedence.Lowest)
+
+    this.expectPeek(TokenType.RBracket, 'to close index expression')
+
+    return {
+      kind: 'IndexExpression',
+      loc,
+      left,
+      index,
+    }
+  }
+
+  private parseArrayLiteral(): ArrayLiteral {
+    const elements = this.parseExpressionList(TokenType.RBracket, 'array elements')
+    return {
+      kind: 'ArrayLiteral',
+      elements,
+    }
+  }
+
+  private parseExpressionList(endToken: TokenType, listContext: string): Expression[] {
+    const list: Expression[] = []
+
+    if (this.peekTokenIs(endToken)) {
+      this.nextToken()
+      return list
+    }
+
+    this.nextToken()
+    list.push(this.parseExpression(Precedence.Lowest))
+
+    while (this.peekTokenIs(TokenType.Comma)) {
+      this.nextToken()
+      this.nextToken()
+      list.push(this.parseExpression(Precedence.Lowest))
+    }
+
+    this.expectPeek(endToken, `to close ${listContext}`)
+    return list
+  }
+
+  private parseHashLiteral(): HashLiteral {
+    const pairs: Array<readonly [key: Expression, value: Expression]> = []
+
+    while (!this.peekTokenIs(TokenType.RBrace)) {
+      this.nextToken()
+      const key = this.parseExpression(Precedence.Lowest)
+
+      this.expectPeek(TokenType.Colon, 'between hash key and value')
+      this.nextToken()
+      const value = this.parseExpression(Precedence.Lowest)
+
+      pairs.push([key, value] as const)
+
+      if (!this.peekTokenIs(TokenType.RBrace)) {
+        this.expectPeek(TokenType.Comma, "between hash entries or before '}'")
+      }
+    }
+
+    this.expectPeek(TokenType.RBrace, 'to close hash literal')
+
+    return {
+      kind: 'HashLiteral',
+      pairs,
+    }
+  }
+}
+
+export class ParseError extends Error {
+  public override readonly name = 'ParseError'
+  public readonly line: number
+  public readonly col: number
+  public readonly literal: string
+  public readonly source?: string
+
+  constructor(message: string, token: Token, source?: string) {
+    const literal = token.type === TokenType.Eof ? '<EOF>' : token.literal
+    super(`${message} (line ${token.line}, col ${token.col})`)
+    this.line = token.line
+    this.col = token.col
+    this.literal = literal
+    this.source = source
+    Object.setPrototypeOf(this, new.target.prototype)
+  }
+
+  public format(fileName = '<input>'): string {
+    const lines = this.source?.split(/\r?\n/) ?? []
+    const sourceLine = lines[this.line - 1]
+
+    const header = `error: ${this.message}\n --> ${fileName}:${this.line}:${this.col}`
+    if (sourceLine === undefined) {
+      return header
+    }
+
+    const gutterWidth = String(this.line).length
+    const pad = ' '.repeat(gutterWidth)
+    const lineNum = String(this.line).padStart(gutterWidth, ' ')
+    const spanLen = Math.max(1, this.literal.length)
+    const pointer = ' '.repeat(Math.max(0, this.col - 1)) + '^'.repeat(spanLen)
+
+    return [header, `${pad} |`, `${lineNum} | ${sourceLine}`, `${pad} | ${pointer}`].join('\n')
   }
 }
