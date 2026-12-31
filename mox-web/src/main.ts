@@ -9,6 +9,7 @@ import {
 } from '@mox/core'
 
 const editor = document.querySelector<HTMLTextAreaElement>('#editor')!
+const gutter = document.querySelector<HTMLPreElement>('#gutter')!
 const output = document.querySelector<HTMLPreElement>('#output')!
 const runButton = document.querySelector<HTMLButtonElement>('#run')!
 
@@ -41,6 +42,16 @@ function render() {
   output.textContent = text
   output.classList.toggle('error', !ok)
 }
+
+function updateGutter() {
+  const count = editor.value.split('\n').length
+  gutter.textContent = Array.from({ length: count }, (_, i) => i + 1).join('\n')
+  gutter.scrollTop = editor.scrollTop
+}
+
+editor.addEventListener('input', updateGutter)
+editor.addEventListener('scroll', () => (gutter.scrollTop = editor.scrollTop))
+updateGutter()
 
 runButton.addEventListener('click', render)
 editor.addEventListener('keydown', (e) => {

@@ -13,7 +13,10 @@
       <button id="run">Run (Ctrl+Enter)</button>
     </header>
     <main>
-      <textarea id="editor" spellcheck="false" autofocus></textarea>
+      <div class="editor-wrap">
+        <pre id="gutter" aria-hidden="true">1</pre>
+        <textarea id="editor" spellcheck="false" wrap="off" autofocus></textarea>
+      </div>
       <pre id="output"></pre>
     </main>
   </body>

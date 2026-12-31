@@ -67,3 +67,6 @@ pre {
 pre.error {
     color: #f48771;
 }
+.editor-wrap { display: flex; min-width: 0; min-height: 0; border-right: 1px solid #333; }
+.editor-wrap textarea { flex: 1; min-width: 0; border-right: 0; white-space: pre; }
+#gutter { background: #1e1e1e; color: #6e7681; text-align: right; user-select: none; overflow: hidden; padding-right: 8px; border-right: 1px solid #333; min-width: 3ch; white-space: pre; }
