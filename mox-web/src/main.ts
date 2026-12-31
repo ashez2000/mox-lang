@@ -11,6 +11,7 @@ import {
 const editor = document.querySelector<HTMLTextAreaElement>('#editor')!
 const gutter = document.querySelector<HTMLPreElement>('#gutter')!
 const output = document.querySelector<HTMLPreElement>('#output')!
+const timing = document.querySelector<HTMLDivElement>('#timing')!
 const runButton = document.querySelector<HTMLButtonElement>('#run')!
 
 editor.value = `let fib = fn (n) {\n  if (n < 2) { return n; };\n  return fib(n - 1) + fib(n - 2);\n}\nputs(fib(6));\n`
@@ -37,21 +38,26 @@ function run(source: string): { text: string; ok: boolean } {
   }
 }
 
-function render() {
+let running = false
+
+async function render() {
+  if (running) return
+  running = true
+  runButton.disabled = true
+  document.body.classList.add('running')
+  timing.textContent = 'Running…'
+  // Evaluation is synchronous; yield so the browser paints the indicator first.
+  await new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r)))
+  const start = performance.now()
   const { text, ok } = run(editor.value)
+  const ms = performance.now() - start
   output.textContent = text
   output.classList.toggle('error', !ok)
+  timing.textContent = `${ok ? 'Finished' : 'Failed'} in ${ms < 10 ? ms.toFixed(2) : ms.toFixed(0)} ms`
+  document.body.classList.remove('running')
+  runButton.disabled = false
+  running = false
 }
-
-function updateGutter() {
-  const count = editor.value.split('\n').length
-  gutter.textContent = Array.from({ length: count }, (_, i) => i + 1).join('\n')
-  gutter.scrollTop = editor.scrollTop
-}
-
-editor.addEventListener('input', updateGutter)
-editor.addEventListener('scroll', () => (gutter.scrollTop = editor.scrollTop))
-updateGutter()
 
 runButton.addEventListener('click', render)
 editor.addEventListener('keydown', (e) => {
