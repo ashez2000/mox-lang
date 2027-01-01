@@ -1,0 +1,28 @@
+let map = fn (arr, f) {
+    let iter = fn (arr, acc) {
+        if (len(arr) == 0) {
+            return acc;
+        }
+        return iter(rest(arr), push(acc, f(first(arr))));
+    };
+    return iter(arr, []);
+};
+
+let reduce = fn (arr, initial, f) {
+    let iter = fn (arr, result) {
+        if (len(arr) == 0) {
+            return result;
+        }
+        return iter(rest(arr), f(result, first(arr)));
+    };
+    return iter(arr, initial);
+};
+
+let numbers = [1, 2, 3, 4, 5];
+let double = fn (x) { return x * 2; };
+let add = fn (a, b) { return a + b; };
+
+puts(map(numbers, double));
+puts(reduce(numbers, 0, add));
+puts(numbers[0]);
+puts(last(numbers));

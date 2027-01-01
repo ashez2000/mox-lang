@@ -1,0 +1,13 @@
+let compose = fn (f, g) {
+    return fn (x) { return f(g(x)); };
+};
+
+let addOne = fn (x) { return x + 1; };
+let double = fn (x) { return x * 2; };
+
+puts(compose(addOne, double)(5));
+puts(compose(double, addOne)(5));
+
+let adder = fn (n) { return fn (x) { return x + n; }; };
+let addTen = adder(10);
+puts(addTen(5));

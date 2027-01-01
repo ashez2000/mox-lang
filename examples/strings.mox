@@ -1,0 +1,5 @@
+let greeting = "Hello";
+let name = "Mox";
+
+puts(greeting + ", " + name + "!");
+puts(len(greeting));

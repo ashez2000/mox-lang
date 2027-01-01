@@ -1,0 +1,6 @@
+let person = {"name": "Mox", "age": 1, "active": true};
+
+puts(person["name"]);
+puts(person["age"]);
+puts(person["active"]);
+puts(person["missing"]);

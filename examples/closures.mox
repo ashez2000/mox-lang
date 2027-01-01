@@ -1,0 +1,10 @@
+// Closures capture the environment they were defined in.
+let newGreeter = fn (greeting) {
+    return fn (name) { return greeting + ", " + name + "!"; };
+};
+
+let hello = newGreeter("Hello");
+let hola = newGreeter("Hola");
+
+puts(hello("Mox"));
+puts(hola("Mox"));

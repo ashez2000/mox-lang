@@ -1,0 +1,21 @@
+let mod = fn (a, b) { return a - (a / b) * b; };
+
+let fizzbuzz = fn (i, max) {
+    if (i > max) { return puts("done"); }
+    if (mod(i, 15) == 0) {
+        puts("FizzBuzz");
+    } else {
+        if (mod(i, 3) == 0) {
+            puts("Fizz");
+        } else {
+            if (mod(i, 5) == 0) {
+                puts("Buzz");
+            } else {
+                puts(i);
+            }
+        }
+    }
+    return fizzbuzz(i + 1, max);
+};
+
+fizzbuzz(1, 15);
